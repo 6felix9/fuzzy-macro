@@ -67,7 +67,7 @@ def _extract_walk_to_hive(namespace):
     wrapper = ast.Module(body=[walk_node], type_ignores=[])
     ast.fix_missing_locations(wrapper)
     code = compile(wrapper, gather_path, "exec")
-    env = dict({"patternYawTurn": 0, **namespace}, contextlib=contextlib, WalkBlocked=WalkBlocked)
+    env = dict({"patternYawTurn": 0, "debugCapture": types.SimpleNamespace(hiveNotFound=lambda walkEnd: None), **namespace}, contextlib=contextlib, WalkBlocked=WalkBlocked)
     exec(code, env)
     return env["walkToHive"]
 
@@ -681,7 +681,8 @@ def test_wreath_wait_ends(elapsed, backpack, ready, wait, ends, claims):
     env = dict(self=owner, infiniteGather=False, stopWhen=None, maxGatherTime=600, getGatherTime=lambda: elapsed,
                honeyWreathReturnEnabled=True, isHoneyWreathReady=lambda: ready, fieldSetting={"backpack": 95},
                gatherTime="", returnType="walk", honeyWreathPending=False, honeyWreathWaitLogged=False,
-               keepGathering=True, bagAtLimit=HeldCondition(wait), time=types.SimpleNamespace(monotonic=lambda: 0))
+               keepGathering=True, bagAtLimit=HeldCondition(wait),
+               debugCapture=types.SimpleNamespace(timeLimitReached=lambda: None), time=types.SimpleNamespace(monotonic=lambda: 0))
     branch.orelse = []
     exec(compile(ast.Module(body=[helper, branch], type_ignores=[]), path, "exec"), env)
     assert env["keepGathering"] is not ends

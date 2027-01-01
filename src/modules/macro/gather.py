@@ -2,7 +2,7 @@ import contextlib
 import os
 import threading
 import modules.controls.mouse as mouse
-from modules.misc import hotbar_limit
+from modules.misc import debug_capture, hotbar_limit
 from modules.logging import terminal
 import modules.misc.settingsManager as settingsManager
 from modules.misc import hive_colors
@@ -932,6 +932,15 @@ class GatherMixin:
         def getGatherTime():
             return gatherSession.elapsed()
 
+        def debugScreenshot():
+            window = self.robloxWindow
+            return mssScreenshot(window.mx, window.my, window.mw, window.mh, hide_notifications=True)
+
+        #a sprout, the Hive Hub, an alt and a hunt for certain tokens aren't there to fill the bag
+        debugCapture = debug_capture.GatherCapture(
+            field, lambda: patternRunner.active_pattern, gatherTimeLimit, getGatherTime, self.getBackpack, debugScreenshot,
+            ordinary=not (altMode or isHiveHubField or isSproutGather or fieldSetting.get("fuzzy_ai_allow_tokens")))
+
         liveGatherReport = None
         if self.liveGatherReportEnabled() and not isSproutGather:
             liveGatherReport = self.createLiveGatherReport()
@@ -1178,7 +1187,9 @@ class GatherMixin:
                 if self._gatherLostRoblox:
                     continue
 
+                debugCapture.checkLowBackpack()
                 if inactiveHoneyEvent.is_set():
+                    debugCapture.capture("no_honey")
                     stopGather()
                     self.logger.webhook("Gathering: interrupted", "Inactive Honey Reset (Beta)", "orange", "screen")
                     self.reset()
@@ -1317,6 +1328,8 @@ class GatherMixin:
                     else:
                         self.logger.webhook("Gathering: Ended", f"Time: {gatherTime} - Time Limit - Return: {returnType.title()}", "light green", "screen", route_category="gathering")
                         keepGathering = False
+                    if not keepGathering:
+                        debugCapture.timeLimitReached()
                 #check backpack
                 elif isHiveHubField or infiniteGather:
                     if fullBag.seconds > 0 and fullBag.update(self.getBackpack() >= 100, getGatherTime()):
@@ -1359,6 +1372,7 @@ class GatherMixin:
         if keepGathering:
             return
         else:
+            debugCapture.stopClock()
             stopGather()
             #a due balloon or ready quest mobs cut the gather short, and the Honey Wreath turns the pollen into honey away from the hive
             if not (endedForBalloon or readyQuestMobs or honeyWreathPending):
@@ -1480,8 +1494,9 @@ class GatherMixin:
                     except Exception:
                         terminal.exception("Could not save where the walk home ended")
                 self.logger.webhook("", "No hive to the left, sweeping back to the right", "orange", "screen")
-            walkEnd = None #a full screen image, so not held through the conversion
-            if missed:
+            if not missed:
+                walkEnd = None #a full screen image, so not held through the conversion
+            else:
                 if self.checkPauseAndWait() or is_stopped():
                     return False
                 # The return can land on the path in front of the pads. Sweeping back
@@ -1502,6 +1517,7 @@ class GatherMixin:
                 backTowardsHive = "a"
                 atHive = self.isBesideEImage("makehoney")
             if atHive:
+                walkEnd = None
                 if walkCheck:
                     walkCheck.arrived()
                 if is_stopped():
@@ -1512,6 +1528,7 @@ class GatherMixin:
             elif not convertAtHive:
                 if is_stopped():
                     return False
+                debugCapture.hiveNotFound(walkEnd)
                 self.logger.webhook("","Can't find hive, resetting", "orange", "screen")
                 self.hiveRecovered = self.reset()
                 return False
@@ -1528,6 +1545,8 @@ class GatherMixin:
                 time.sleep(0.2) #add a delay so that the E can popup
             if is_stopped():
                 return False
+            debugCapture.hiveNotFound(walkEnd)
+            walkEnd = None
             # If configured, attempt to use a whirligig before resetting
             if fieldSetting.get("use_whirlwig_fallback", False):
                 self.logger.webhook("","Can't find hive, attempting whirligig fallback", "orange", "screen")

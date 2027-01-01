@@ -51,6 +51,15 @@ def statisticsFile(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def debugFolder(tmp_path, monkeypatch):
+    """Keep debug captures out of the real user data."""
+    from modules.misc import debug_capture
+    path = tmp_path / "debug"
+    monkeypatch.setattr(debug_capture, "folder", lambda: str(path))
+    return path
+
+
+@pytest.fixture(autouse=True)
 def noRobloxLogs(monkeypatch):
     """A Roblox that is really open must not take part in the rejoin tests."""
     from modules.misc import roblox_log
