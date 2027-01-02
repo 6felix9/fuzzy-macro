@@ -7,6 +7,7 @@ import modules.misc.settingsManager as settingsManager
 import modules.screen.ocr as ocr
 from modules.controls.sleep import InterruptRequested, is_paused, is_stopped, pause_aware_time as time, paused_seconds, sleep, wait_while_paused
 from modules.misc.docs import guide
+from modules.misc.settings_defaults import hotbar_slot_for
 from modules.reports import statistics
 from modules.gather_session import field_pattern_variables, GatherPatternRunner
 from modules.logging import terminal
@@ -751,6 +752,64 @@ class MobMixin:
         self.runPath(f"mob_runs/{field}", fileMustExist=False)
 
 
+    def convertFromStump(self, aiState=None):
+        """Walk from the stump field to the hive and convert. If the hive isn't found, use the hotbar's Whirligig,
+        and reset only as a last resort because that loses the pollen. aiState is AI Gather's state if it ran there."""
+        if aiState is not None:
+            from modules.misc import ai_gather_common
+            ai_gather_common.return_to_sprinkler(aiState, self.keyboard, "w", "s", "a", "d", is_stopped=is_stopped)
+        if is_stopped():
+            return
+        forcedBalloon = str(self.setdat.get("convert_balloon", "")).lower().replace(" ", "_") == "every_gather"
+        self.faceDirection("stump", "south")
+        self.canDetectNight = False
+        try:
+            self.set_task_status("travelling_hive", activity="travelling", field="hive")
+            self.logger.webhook("", "Walking back to hive: Stump", "light blue")
+            self.runPath("field_to_hive/stump")
+        finally:
+            self.canDetectNight = True
+
+        def atHive():
+            self.raiseIfInterrupted()
+            return bool(self.isBesideEImage("makehoney"))
+
+        # the route ends to the right of the hives, so sweep left, then back to the right
+        for sweep, back, slots in (("a", "d", 7), ("d", "a", 6)):
+            if self.checkPauseAndWait() or is_stopped():
+                return
+            if sweep == "d":
+                self.logger.webhook("", "No hive to the left, sweeping back to the right", "orange", "screen")
+                self.keyboard.tileWalk("w", 1.7)  # the first sweep can pass in front of the pads
+            try:
+                self.keyboard.keyDown(sweep)
+                self.keyboard.tileWait(slots * self.hiveSlotTiles, until=atHive)
+            finally:
+                self.keyboard.keyUp(sweep)
+            time.sleep(0.4)
+            for _ in range(7):  # nudge back after overrunning
+                if is_stopped():
+                    return
+                # None means no prompt here. A conversion that failed later has already reset or rejoined.
+                if self._tryConvert(forced_convert_balloon=forcedBalloon) is not None:
+                    return
+                self.keyboard.walk(back, 0.1)
+                time.sleep(0.2)
+        if is_stopped():
+            return
+        if hotbar_slot_for(self.setdat, "whirligig"):
+            self.logger.webhook("", "Can't find hive, attempting whirligig fallback", "orange", "screen")
+            self.useItem("whirligig")
+            time.sleep(1)
+            if is_stopped():
+                return
+            if self._tryConvert(forced_convert_balloon=forcedBalloon) is not None:
+                if not is_stopped():
+                    self.reset(convert=False)  # the whirligig doesn't land where the trip back starts
+                return
+        self.logger.webhook("", "Can't find hive, resetting", "orange", "screen")
+        self.reset()
+
     def stumpSnail(self):
         sideTaskIntervalMinutes = self.setdat.get("stump_snail_balloon_interval", 0)
         try:
@@ -766,6 +825,7 @@ class MobMixin:
         useAIGather = self.setdat.get("stump_snail_pattern", "click") == "ai gather"
         patternDuration = 120
         aiFight = None  # (runner, namespace) while Fuzzy AI Gather is running at the sprinkler
+        aiState = None  # where Fuzzy AI Gather left the player, for the walk to the hive
 
         def goToStump():
             for _ in range(3):
@@ -881,10 +941,11 @@ class MobMixin:
             return runner, nameSpace
 
         def fightStep():
-            nonlocal aiFight, useAIGather
+            nonlocal aiFight, aiState, useAIGather
             if useAIGather and aiFight is None:
                 aiFight = startAIFight()
                 useAIGather = aiFight is not None
+                aiState = self._fuzzy_ai_gather_state if useAIGather else None
             if not useAIGather:
                 mouse.click()
                 return
@@ -927,7 +988,22 @@ class MobMixin:
 
         def runConvert():
             self.logger.webhook("", "Stump Snail: Backpack full, converting", "dark brown")
-            self.reset(convert=True)
+            self.convertFromStump(aiState)
+            if is_stopped():
+                return False
+            return goToStump()
+
+        def playerDied():
+            # twice in a row, as in gather, so one close match of other blue text doesn't end the fight
+            if not self.blueTextImageSearch("died"):
+                return False
+            time.sleep(0.5)
+            return bool(self.blueTextImageSearch("died"))
+
+        def returnAfterDeath():
+            self.notePlayerDied()
+            self.logger.webhook("", "Died to Stump Snail, returning to the field", "red", "screen", ping_category="ping_character_deaths")
+            self.reset(convert=False)
             if is_stopped():
                 return False
             return goToStump()
@@ -940,9 +1016,9 @@ class MobMixin:
             fightStart = cycleStart = time.time()
             def fightTimedOut():
                 return maxFightTime > 0 and time.time() - fightStart >= maxFightTime
-            nextVisionCheck = 0.0
+            nextVisionCheck = nextDeathCheck = 0.0
             while keepOldData is None and not is_stopped():
-                backpackFull = False
+                backpackFull = died = False
                 while True:
                     if self.checkPauseAndWait():
                         self.clear_task_status()
@@ -964,6 +1040,11 @@ class MobMixin:
                         break
                     if fightTimedOut():
                         break
+                    if now >= nextDeathCheck:
+                        nextDeathCheck = now + 1
+                        died = playerDied()
+                        if died:
+                            break
                     backpackFull = convertWhenFull and self.getBackpack() >= 100
                     if backpackFull or sideTaskInterval <= 0 or time.time() - cycleStart >= sideTaskInterval:
                         mouse.mouseUp()
@@ -977,6 +1058,12 @@ class MobMixin:
                     self.logger.webhook("", f"Stump Snail: max fight time ({maxFightTime / 60:g} minutes) reached, leaving", "orange", "screen")
                     self.clear_task_status()
                     return
+                if died:
+                    endFight()
+                    if not returnAfterDeath():
+                        self.clear_task_status()
+                        return
+                    continue
                 # The sprinkler is replaced after a side task or convert, so the AI restarts there
                 if sideTaskInterval > 0 and time.time() - cycleStart >= sideTaskInterval or backpackFull:
                     endFight()
